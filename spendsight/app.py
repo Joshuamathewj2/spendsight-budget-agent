@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -81,7 +82,7 @@ def approvals():
 
 
 def main() -> None:
-    app.run(host="127.0.0.1", port=5057, debug=False)
+    app.run(host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "5057")), debug=False)
 
 
 if __name__ == "__main__":
