@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SpendSight</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#14181f;--mute:#5d6675;--line:#e1e5eb;--brand:#0b6b57;--warn:#b4451f;--ok:#1d7a3c;--chip:#eef1f5}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1318;--card:#171c23;--ink:#e8ecf2;--mute:#9aa5b5;--line:#2a323d;--brand:#3ac3a1;--warn:#ff9568;--ok:#5fd183;--chip:#222a35}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,Segoe UI,sans-serif}
+header{padding:16px 24px;border-bottom:1px solid var(--line);display:flex;align-items:baseline;gap:12px}
+header h1{margin:0;font-size:20px}header span{color:var(--mute)}
+main{display:grid;grid-template-columns:260px 1fr;gap:20px;padding:20px 24px;max-width:1280px;margin:auto}
+@media(max-width:800px){main{grid-template-columns:1fr;padding:16px}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:16px}
+.client{display:block;width:100%;text-align:left;background:none;border:1px solid transparent;border-radius:8px;padding:10px;color:inherit;cursor:pointer;font:inherit}
+.client:hover,.client.on{background:var(--chip);border-color:var(--line)}.client small{display:block;color:var(--mute)}
+h2{margin:0 0 8px;font-size:16px}table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}th{color:var(--mute);font-weight:600}
+.ok{color:var(--ok)}.bad{color:var(--warn)}.chip{background:var(--chip);border-radius:999px;padding:2px 8px;font-size:12px}
+button.primary{background:var(--brand);color:#fff;border:0;border-radius:8px;padding:9px 16px;font:inherit;font-weight:600;cursor:pointer}
+@media (prefers-color-scheme:dark){button.primary{color:#06231c}}
+button.ghost{background:none;border:1px solid var(--line);color:inherit;border-radius:8px;padding:9px 16px;font:inherit;cursor:pointer}
+button:disabled{opacity:.5;cursor:wait}input[type=number]{width:84px;background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:6px;padding:4px}
+textarea{width:100%;background:var(--bg);color:inherit;border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit}
+.trace div{font:12px ui-monospace,Consolas,monospace;color:var(--mute);padding:2px 0}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+</style>
+</head>
+<body>
+<header><h1>SpendSight</h1><span>Where should the remaining budget go? The agent proposes, a person decides.</span></header>
+<main>
+  <aside><div class="card" id="clients"></div></aside>
+  <section id="view"><div class="card">Pick a client to begin.</div></section>
+</main>
+<script>
+const $=s=>document.querySelector(s);let cur=null,plan=null;
+const money=n=>'$'+Number(n).toFixed(2);
+async function j(u,o){const r=await fetch(u,o);return r.json()}
+async function init(){
+  const cs=await j('/api/clients');
+  $('#clients').innerHTML='<h2>Clients</h2>'+cs.map(c=>`<button class="client" data-id="${c.client_id}"><b>${c.name}</b><small>${money(c.budget_usd)} remaining</small></button>`).join('');
+  document.querySelectorAll('.client').forEach(b=>b.onclick=()=>open(b.dataset.id));
+}
+async function open(id){
+  cur=id;plan=null;
+  document.querySelectorAll('.client').forEach(b=>b.classList.toggle('on',b.dataset.id===id));
+  const d=await j('/api/clients/'+id),b=d.brief;
+  const rows=d.stats.map(v=>`<tr><td>${v.ad_id}</td><td>${v.market} / ${v.placement}</td><td>${money(v.spend_usd)}</td><td>${v.outcomes}</td>
+    <td>${v.cost_per_outcome?money(v.cost_per_outcome):'–'}</td><td>${v.guardrail_pct??'–'}%</td>
+    <td class="${v.fundable?'ok':'bad'}">${v.fundable?'fundable':v.blockers.join('; ')}</td></tr>`).join('');
+  const tests=d.tests.map(t=>`<tr><td>${t.test_id}</td><td>${t.ad_a} vs ${t.ad_b}</td><td>${t.changed_element}</td><td>${t.a_rate_pct}% vs ${t.b_rate_pct}%</td><td>p=${t.p_value}</td><td class="${t.verdict==='inconclusive'?'bad':'ok'}">${t.verdict}</td></tr>`).join('');
+  $('#view').innerHTML=`
+  <div class="card"><h2>${b.client}</h2><div>${b.goal}</div>
+   <p class="row"><span class="chip">Budget ${money(b.budget_usd)}</span><span class="chip">Outcome: ${b.outcome_event}</span><span class="chip">Guardrail: ${b.guardrail}</span><span class="chip">As of ${b.as_of}</span></p></div>
+  <div class="card"><h2>Evidence at the cutoff</h2><table><tr><th>Ad</th><th>Scope</th><th>Spend</th><th>Outcomes</th><th>Cost / outcome</th><th>Guardrail</th><th>Status</th></tr>${rows}</table></div>
+  <div class="card"><h2>Completed A/B tests</h2><table><tr><th>Test</th><th>Arms</th><th>Changed</th><th>Rates</th><th>Sig.</th><th>Verdict</th></tr>${tests}</table></div>
+  <div class="card"><div class="row"><button class="primary" id="run">Run agent</button><span id="status" style="color:var(--mute)"></span></div><div class="trace" id="trace"></div></div>
+  <div id="plan"></div>`;
+  $('#run').onclick=run;
+}
+async function run(){
+  const btn=$('#run');btn.disabled=true;$('#status').textContent='Agent is reading the evidence…';$('#trace').innerHTML='';$('#plan').innerHTML='';
+  const r=await j('/api/run/'+cur,{method:'POST'});
+  btn.disabled=false;$('#status').textContent=`Done in ${r.seconds}s · ${r.plan.mode}`;
+  $('#trace').innerHTML=r.trace.map(e=>e.kind==='tool'?`<div>→ tool ${e.name}(${JSON.stringify(e.args)})</div>`:e.kind==='verify'?`<div>✔ verifier: ${e.violations.length?e.violations.join('; '):'no violations'}</div>`:`<div>${e.text}</div>`).join('');
+  plan=r.plan;renderPlan();
+}
+function renderPlan(){
+  const a=plan.allocations.map((x,i)=>`<tr><td>${x.ad_id}</td><td>${x.scope_id}</td><td><input type="number" min="0" step="1" value="${x.amount_usd}" data-i="${i}"></td><td>${money(x.expected_cost_per_outcome??0)}</td></tr>`).join('');
+  const t=plan.test_proposal?`<p><b>Proposed test:</b> ${plan.test_proposal.ad_id} in ${plan.test_proposal.scope_id}, ${money(plan.test_proposal.amount_usd)}. ${plan.test_proposal.why||''}</p>`:'';
+  $('#plan').innerHTML=`<div class="card"><h2>Proposed plan <span class="chip">needs your approval</span></h2>
+   <table><tr><th>Ad</th><th>Scope</th><th>Amount (editable)</th><th>Expected cost / outcome</th></tr>${a}</table>${t}
+   <p>Unallocated: <b id="un">${money(plan.unallocated_usd)}</b></p><p>${plan.rationale}</p>
+   <textarea id="note" rows="2" placeholder="Reviewer note (optional)"></textarea>
+   <p class="row"><button class="primary" id="ok">Approve plan</button><button class="ghost" id="no">Reject</button><span id="msg"></span></p></div>`;
+  document.querySelectorAll('#plan input').forEach(i=>i.oninput=()=>{plan.allocations[i.dataset.i].amount_usd=+i.value;
+    const used=plan.allocations.reduce((s,x)=>s+x.amount_usd,0)+(plan.test_proposal?plan.test_proposal.amount_usd:0);
+    plan.unallocated_usd=Math.round((budget()-used)*100)/100;$('#un').textContent=money(plan.unallocated_usd)});
+  $('#ok').onclick=()=>decide('approve');$('#no').onclick=()=>decide('reject');
+}
+function budget(){return +document.querySelector('.chip').textContent.replace(/[^0-9.]/g,'')}
+async function decide(d){
+  const r=await fetch('/api/decision/'+cur,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({decision:d,plan,note:$('#note').value})});
+  const x=await r.json();
+  $('#msg').innerHTML=r.ok?`<span class="ok">Recorded${x.edited_by_human?' (edited by you)':''}. About ${x.estimated_minutes_saved} min saved vs. doing it by hand.</span>`:`<span class="bad">Blocked by verifier: ${x.violations.join('; ')}</span>`;
+}
+init();
+</script>
+</body>
+</html>
